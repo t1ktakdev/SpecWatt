@@ -165,6 +165,7 @@ def migrate(path):
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 controller_id TEXT NOT NULL REFERENCES controllers(id),
                 measured_at REAL NOT NULL, channels TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS measurements_controller ON measurements(controller_id, sequence);
             CREATE INDEX IF NOT EXISTS events_controller ON events(controller_id, sequence);
             CREATE INDEX IF NOT EXISTS commands_controller ON commands(controller_id, created_at);
             PRAGMA user_version=1;
@@ -489,16 +490,40 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
 
     @app.get('/v1/controllers/{cid}/measurements')
     def measurements(cid: str, after: int = 0, limit: int = 100, uid=Depends(user)):
-        if after < 0 or not 1 <= limit <= 200:
+        if not 0 <= after < 2**63 or not 1 <= limit <= 200:
             raise HTTPException(422, detail={'code': 'invalid_pagination'})
         with connect(path) as db:
             owned(db, cid, uid)
             return [{'sequence': r['sequence'], 'measured_at': r['measured_at'], 'channels': json.loads(r['channels']), 'source': 'simulator'}
                     for r in db.execute('SELECT * FROM measurements WHERE controller_id=? AND sequence>? ORDER BY sequence LIMIT ?', (cid, after, limit))]
 
+    @app.get('/v1/controllers/{cid}/measurements/summary')
+    def measurement_summary(cid: str, after: int = 0, limit: int = 100, uid=Depends(user)):
+        """Page-local power statistics, not a time-weighted energy estimate."""
+        if not 0 <= after < 2**63 or not 1 <= limit <= 200:
+            raise HTTPException(422, detail={'code': 'invalid_pagination'})
+        with connect(path) as db:
+            owned(db, cid, uid)
+            rows = db.execute(
+                'SELECT sequence, channels FROM measurements WHERE controller_id=? '
+                'AND sequence>? ORDER BY sequence LIMIT ?', (cid, after, limit + 1)
+            ).fetchall()
+        page = rows[:limit]
+        watts = [sum(json.loads(row['channels']).values()) for row in page]
+        return {
+            'source': 'simulator',
+            'count': len(page),
+            'after': after,
+            'next_after': page[-1]['sequence'] if page else after,
+            'has_more': len(rows) > limit,
+            'min_watts': round(min(watts), 3) if watts else None,
+            'max_watts': round(max(watts), 3) if watts else None,
+            'mean_watts': round(sum(watts) / len(watts), 3) if watts else None,
+        }
+
     @app.get('/v1/controllers/{cid}/events')
     def events(cid: str, after: int = 0, limit: int = 100, uid=Depends(user)):
-        if after < 0 or not 1 <= limit <= 200:
+        if not 0 <= after < 2**63 or not 1 <= limit <= 200:
             raise HTTPException(422, detail={'code': 'invalid_pagination'})
         with connect(path) as db:
             owned(db, cid, uid)
