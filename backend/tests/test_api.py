@@ -45,6 +45,46 @@ class ApiTests(unittest.TestCase):
             'channel_id': 'CH1', 'on': False, 'idempotency_key': 'other-command', 'origin': 'manual'}).status_code, 404)
         self.assertEqual(self.client.get('/v1/controllers', headers=other).json(), [])
 
+    def test_summary_uses_page_totals_and_a_stable_cursor(self):
+        url = self.base + '/measurements/summary'
+        for lamp, strip in [(0, 0), (0, 4.2)]:
+            response = self.client.post(self.base + '/simulator/telemetry', headers=self.headers,
+                                        json={'channels': {'CH1': lamp, 'CH2': strip, 'CH3': 2.4}})
+            self.assertEqual(response.status_code, 200)
+        rows = self.client.get(self.base + '/measurements', headers=self.headers).json()
+        first = self.client.get(url, headers=self.headers, params={'limit': 2}).json()
+        self.assertEqual(first, {
+            'source': 'simulator', 'count': 2, 'after': 0, 'next_after': rows[1]['sequence'],
+            'has_more': True, 'min_watts': 2.4, 'max_watts': 4.2, 'mean_watts': 3.3,
+        })
+        last = self.client.get(url, headers=self.headers, params={'after': first['next_after']}).json()
+        self.assertEqual((last['count'], last['mean_watts'], last['has_more']), (1, 6.6, False))
+        empty = self.client.get(url, headers=self.headers, params={'after': last['next_after']}).json()
+        self.assertEqual(empty['count'], 0)
+        self.assertEqual(empty['next_after'], last['next_after'])
+        for field in ['min_watts', 'max_watts', 'mean_watts']:
+            self.assertIsNone(empty[field])
+
+    def test_summary_respects_ownership_and_sqlite_cursor_limits(self):
+        other = self.register('viewer@example.test')
+        url = self.base + '/measurements/summary'
+        self.assertEqual(self.client.get(url, headers=other).status_code, 404)
+        for endpoint in ['/measurements/summary', '/measurements', '/events']:
+            for params in [{'after': -1}, {'after': 2**63}, {'limit': 201}]:
+                result = self.client.get(self.base + endpoint, headers=self.headers, params=params)
+                self.assertEqual(result.status_code, 422)
+
+    def test_v1_upgrade_installs_measurement_index_without_losing_history(self):
+        before = self.client.get(self.base + '/measurements', headers=self.headers).json()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('DROP INDEX measurements_controller')
+            db.commit()
+        with TestClient(create_app(self.db)) as restarted:
+            self.assertEqual(restarted.get(self.base + '/measurements', headers=self.headers).json(), before)
+        with closing(sqlite3.connect(self.db)) as db:
+            indexes = {row[1] for row in db.execute('PRAGMA index_list(measurements)')}
+            self.assertIn('measurements_controller', indexes)
+
     def test_command_requires_simulated_ack_and_is_idempotent(self):
         before = self.snapshot()
         self.assertEqual(before['total_watts'], 4.2)

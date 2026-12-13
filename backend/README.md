@@ -2,9 +2,25 @@
 
 Implemented on 2026-10-26. This is a working FastAPI/SQLite service with local accounts and explicitly simulated controllers. It is not an ESP32 gateway and is not a publicly deployed service. The mobile offline demo remains independent of this API.
 
+## Measurement history (next patch, unreleased)
+
+`GET /v1/controllers/{cid}/measurements/summary?after=0&limit=100` returns a
+page of **simulated** power statistics for the signed-in owner. Pass the returned
+`next_after` as the next cursor while `has_more` is true. Sequence gaps are valid.
+The cursor is a non-negative signed 64-bit integer. The page size is 1–200.
+
+Each sample is the sum of its channels. For 4.2 W, 2.4 W and 6.6 W with a
+two-sample page, the first mean is 3.3 W and the second is 6.6 W. An empty
+page returns null statistics, not a reading of 0 W. These are arithmetic sample
+means, **not** time-weighted energy (Wh). Use the snapshot for current freshness.
+
+Startup adds an index on controller and sequence to schema v1, including existing
+databases. No sample is rewritten. Back up the file first; the initial index build
+needs temporary disk space.
+
 ## Run on Windows
 
-From `C:\Users\user\Documents\ChatGPT\SpecWATT\backend`:
+From the repository root, change to `backend/`.
 
 ```powershell
 python -m venv .venv
